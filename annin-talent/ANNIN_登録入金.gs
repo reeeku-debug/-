@@ -257,7 +257,8 @@ function doGet() {
 function getInitData(brand) {
   useBrand_(brand);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const pay = readTable_(sheet_(ss, SHEET.payment));
+  // 見出し（月の列・支払方法の列）と、形式の判定に使う先頭の行だけ読む
+  const pay = readTable_(sheet_(ss, SHEET.payment), { maxDataRows: 300 });
   const months = monthColumns_(pay).map(function (m) { return m.ym; });
   return {
     nextNo: nextAnninNo_(ss),
@@ -567,16 +568,19 @@ function appendRecord_(sh, data, opts) {
 }
 
 /** シートを読み、ANNIN No. の見出し行・列の位置・データ行を返す */
-function readTable_(sh) {
-  const lastRow = sh.getLastRow();
+/** opts.maxDataRows：データ行を先頭から何行まで読むか（見出しと列の位置だけ知りたいときに速くするため） */
+function readTable_(sh, opts) {
+  opts = opts || {};
+  let lastRow = sh.getLastRow();
   const lastCol = sh.getLastColumn();
   if (lastRow < 1 || lastCol < 1) throw new Error('「' + sh.getName() + '」が空です');
+  if (opts.maxDataRows) lastRow = Math.min(lastRow, 30 + opts.maxDataRows);
   const values = sh.getRange(1, 1, lastRow, lastCol).getValues();
   let headerRow = -1;
   for (let r = 0; r < Math.min(values.length, 30); r++) {
     if (matchesAny_(values[r][0], COLS.no)) { headerRow = r; break; }
   }
-  if (headerRow < 0) throw new Error('「' + sh.getName() + '」のA列に「ANNIN No.」の見出しが見つかりません');
+  if (headerRow < 0) throw new Error('「' + sh.getName() + '」のA列に「' + BRAND.noLabel + '」の見出しが見つかりません');
   const headers = values[headerRow];
   const col = {};
   Object.keys(COLS).forEach(function (key) {
@@ -629,9 +633,27 @@ function rowsByNo_(table) {
 function usedAnninNos_(ss) {
   const used = {};
   [SHEET.ledger, SHEET.payment, SHEET.personal].forEach(function (name) {
-    readTable_(sheet_(ss, name)).rows.forEach(function (row) { used[toNo_(row.values[0])] = true; });
+    readNos_(sheet_(ss, name)).forEach(function (no) { used[no] = true; });
   });
   return used;
+}
+
+/** A列（番号）だけを読み、見出し行より下の番号を返す（全列を読むより速い） */
+function readNos_(sh) {
+  const lastRow = sh.getLastRow();
+  if (lastRow < 1) return [];
+  const values = sh.getRange(1, 1, lastRow, 1).getValues();
+  let headerRow = -1;
+  for (let r = 0; r < Math.min(values.length, 30); r++) {
+    if (matchesAny_(values[r][0], COLS.no)) { headerRow = r; break; }
+  }
+  if (headerRow < 0) throw new Error('「' + sh.getName() + '」のA列に「' + BRAND.noLabel + '」の見出しが見つかりません');
+  const out = [];
+  for (let r = headerRow + 1; r < values.length; r++) {
+    const no = toNo_(values[r][0]);
+    if (no !== null) out.push(no);
+  }
+  return out;
 }
 
 function nextAnninNo_(ss) {
@@ -1766,10 +1788,14 @@ function init(d) {
 }
 
 function switchBrand(k) {
-  var key = INIT.brands[k].key;
-  if (key === INIT.brand) return;
-  clearMsg();
-  call('getInitData', [key], init);
+  var b = INIT.brands[k];
+  if (b.key === INIT.brand) return;
+  var buttons = document.querySelectorAll('#brandTabs button');
+  Array.prototype.forEach.call(buttons, function (x) { x.disabled = true; });
+  showMsg(b.label + ' を読み込み中…（人数が多いと数秒かかります）', true);
+  call('getInitData', [b.key], function (d) { clearMsg(); init(d); }, function () {
+    Array.prototype.forEach.call(document.querySelectorAll('#brandTabs button'), function (x) { x.disabled = false; });
+  });
 }
 
 function formData(force) {
