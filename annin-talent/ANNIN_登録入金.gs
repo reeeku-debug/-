@@ -13,16 +13,122 @@
 //   ④ 受領管理のステータス形式への変換：チェックボックス（TRUE/FALSE）をプルダウン（振込・サブスク…）に変える。
 //      上に月ごとの集計行、左に支払方法・着金日の列を追加し、ステータスで色分けする（最初に1回だけ）
 //
+// 1つのスプレッドシートに ANNIN（AN_）と NEXT（NX_）のシートがあるときは、アプリとメニューで会社を切り替える（BRANDS）。
 // 数式が入っている列（入金月数・最終入金月・ステータスなど）は、1つ上の行の数式をそのまま引き継ぐ。
 // セットアップ手順は同じフォルダの README.md を参照してください。
 
 // ===== 設定 ===============================================================
 
-const SHEET = {
-  ledger: '10_タレント台帳',
-  payment: '20_受領管理',
-  personal: '30_個人情報（銀行口座）',
+/**
+ * 会社（ブランド）ごとの設定。1つのスプレッドシートに複数の会社のシートがあるときは、シート名の頭（AN_・NX_）で分ける。
+ * スプレッドシートにある会社（受領管理のシートがある会社）だけが、アプリの切り替えとメニューに出る。
+ * シート名の前後の空白は無視して探す。
+ *   status.list     … 受領管理の月のマスに入れるステータス（プルダウンの順。上の集計行もこの順）
+ *   status.paid     … 「入金済み」（その月の月謝の入金）として数えるステータス
+ *   status.excluded … その月の入金対象から外す（入金済みにも未入金にも数えない）ステータス
+ *   methods         … 支払方法のプルダウン
+ *   enrollDefault   … 新規登録で「在籍状況」の列に入れる値（列がなければ入れない）
+ */
+const BRANDS = [
+  {
+    // 元の「ANNIN_タレント管理シート」（シート名に頭がない）
+    key: 'ANNIN', label: 'ANNIN', noLabel: 'ANNIN No.',
+    sheets: {
+      ledger: '10_タレント台帳', payment: '20_受領管理', personal: '30_個人情報（銀行口座）',
+      trend: '50_月次推移', dashboard: '01_入金ダッシュボード', calc: '_入金集計',
+    },
+    status: {
+      list: ['当月開始', '振込', 'サブスク', '翌月支払い', '未入金', '休止', '退所', 'クーオフ'],
+      paid: ['振込', 'サブスク'],
+      excluded: ['当月開始', '休止', '退所', 'クーオフ'],
+    },
+    methods: ['振込', 'スクエア', 'JMS'],
+    enrollDefault: '',
+  },
+  {
+    key: 'AN', label: 'ANNIN', noLabel: 'ANNIN No.',
+    sheets: {
+      ledger: 'AN_タレント台帳', payment: 'AN_受領管理', personal: 'AN_個人情報（銀行口座）',
+      trend: 'AN_月次推移', dashboard: 'AN_入金ダッシュボード', calc: 'AN__入金集計',
+    },
+    status: {
+      list: ['当月開始', '振込', 'サブスク', '翌月支払い', '未入金', '休止', '退所', 'クーオフ'],
+      paid: ['振込', 'サブスク'],
+      excluded: ['当月開始', '休止', '退所', 'クーオフ'],
+    },
+    methods: ['振込', 'スクエア', 'JMS'],
+    enrollDefault: '',
+  },
+  {
+    key: 'NX', label: 'NEXT', noLabel: 'NEXT No.',
+    sheets: {
+      ledger: 'NX_タレント台帳', payment: 'NX_受領管理', personal: 'NX_個人情報（銀行口座）',
+      trend: 'NX_月次推移', dashboard: 'NX_入金ダッシュボード', calc: 'NX__入金集計',
+    },
+    status: {
+      list: ['当月開始', '振込', 'サブスク', '翌月支払い', '未入金', '休止', '退所', 'クーオフ', 'サブスク新規', '振込予定', 'サブスクエラー', 'マネ費免除'],
+      paid: ['振込', 'サブスク', 'サブスク新規'],
+      excluded: ['当月開始', '休止', 'マネ費免除', '退所', 'クーオフ'],
+    },
+    methods: ['振込', 'クレジット', '特例（クレジット+振込）', 'サブスク'],
+    enrollDefault: '在籍',
+  },
+];
+
+/** ステータスの色（背景・文字） */
+const STATUS_COLORS = {
+  当月開始: ['#cfe2f3', '#1f2328'],
+  振込: ['#f4cccc', '#1f2328'],
+  サブスク: ['#d9ead3', '#1f2328'],
+  翌月支払い: ['#fff2cc', '#1f2328'],
+  未入金: ['#fce5cd', '#b42318'],
+  休止: ['#e8e8e8', '#1f2328'],
+  退所: ['#434343', '#ffffff'],
+  クーオフ: ['#d9d2e9', '#1f2328'],
+  サブスク新規: ['#b6d7a8', '#1f2328'],
+  振込予定: ['#ead1dc', '#1f2328'],
+  サブスクエラー: ['#ea9999', '#7f0000'],
+  マネ費免除: ['#d0e0e3', '#1f2328'],
 };
+
+/** 以前のステータス名 → 今の名前（残っていても今の名前として数え、メニューで置き換えられる） */
+const RENAMED_STATUSES = { 入金あり: '振込' };
+
+// いま操作している会社の設定（useBrand_ で切り替える）
+let BRAND = null;
+let SHEET = null;
+let STATUS = null;
+let PAY_METHODS = null;
+let DASH = null;
+applyBrand_(BRANDS[0]);
+
+function applyBrand_(b, ss) {
+  BRAND = b;
+  // シート名は実際の名前（前後に空白があればそれも含めて）にする。数式の参照に使うため
+  SHEET = {};
+  Object.keys(b.sheets).forEach(function (k) {
+    const sh = ss ? findSheet_(ss, b.sheets[k]) : null;
+    SHEET[k] = sh ? sh.getName() : b.sheets[k];
+  });
+  STATUS = { list: b.status.list, paid: b.status.paid, excluded: b.status.excluded, renamed: RENAMED_STATUSES, colors: STATUS_COLORS };
+  PAY_METHODS = b.methods;
+  DASH = { sheet: SHEET.dashboard, calc: SHEET.calc, fee: 30000 };
+  return b;
+}
+
+/** スプレッドシートにある会社（受領管理のシートがある会社） */
+function availableBrands_(ss) {
+  return BRANDS.filter(function (b) { return !!findSheet_(ss, b.sheets.payment); });
+}
+
+/** key の会社に切り替える。key がない・その会社のシートがないときは、スプレッドシートにある最初の会社 */
+function useBrand_(key) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const brands = availableBrands_(ss);
+  if (!brands.length) throw new Error('受領管理のシートが見つかりません（' + BRANDS.map(function (b) { return b.sheets.payment; }).join('・') + '）');
+  const b = brands.filter(function (x) { return typeof key === 'string' && x.key === key; })[0] || brands[0];
+  return applyBrand_(b, ss);
+}
 
 /** アプリで選べる所属事務所 */
 const OFFICES = ['東京', '大阪'];
@@ -33,50 +139,28 @@ const GENDERS = ['男', '女', 'ジェンダーレス'];
 /** アプリで選べる口座区分 */
 const ACCOUNT_TYPES = ['普通口座', '当座口座'];
 
-/**
- * 20_受領管理の月の列に入れるステータス（プルダウンの順）と色。
- * paid に入っているステータスを「入金済み」（その月の月謝の入金）として数える。
- * excluded に入っているステータスの人は、その月の入金対象から外す（未入金に数えない）。
- * 当月開始は「入会金は払ったが月謝はまだ」の月なので、入金済みにも未入金にも数えない。
- */
-const STATUS = {
-  list: ['当月開始', '振込', 'サブスク', '翌月支払い', '未入金', '休止', '退所', 'クーオフ'],
-  paid: ['振込', 'サブスク'],
-  // 以前のステータス名 → 今の名前（残っていても入金済みとして数え、メニューで置き換えられる）
-  renamed: { 入金あり: '振込' },
-  excluded: ['当月開始', '休止', '退所', 'クーオフ'],
-  colors: {
-    当月開始: ['#cfe2f3', '#1f2328'],
-    振込: ['#f4cccc', '#1f2328'],
-    サブスク: ['#d9ead3', '#1f2328'],
-    翌月支払い: ['#fff2cc', '#1f2328'],
-    未入金: ['#fce5cd', '#b42318'],
-    休止: ['#e8e8e8', '#1f2328'],
-    退所: ['#434343', '#ffffff'],
-    クーオフ: ['#d9d2e9', '#1f2328'],
-  },
-};
-
-/**
- * 新規登録で選べる「開始月の入金」。登録と同時に、20_受領管理の開始月にこのステータスを入れる。
- * method：支払方法が空欄のときに入れる支払方法
- */
 /** 振込で入金があった月のステータス（チェックボックスの TRUE もこれとして扱う） */
 const PAID_DEFAULT = '振込';
 
+/**
+ * 新規登録で選べる「開始月の入金」。登録と同時に、受領管理の開始月にこのステータスを入れる。
+ * その会社のステータスにないものは出さない。method：支払方法が空欄のときに入れる支払方法
+ */
 const START_PAYMENTS = [
   { key: 'transfer', label: '振込', status: PAID_DEFAULT, method: '振込' },
   { key: 'subscription', label: 'サブスク', status: 'サブスク', method: '' },
+  { key: 'newsub', label: 'サブスク新規', status: 'サブスク新規', method: '' },
   { key: 'start', label: '当月開始（入会金のみ）', status: '当月開始', method: '' },
   { key: 'none', label: '入れない', status: '', method: '' },
 ];
 
-/** アプリで選べる支払方法 */
-const PAY_METHODS = ['振込', 'スクエア', 'JMS'];
+function startPayments_() {
+  return START_PAYMENTS.filter(function (x) { return !x.status || STATUS.list.indexOf(x.status) >= 0; });
+}
 
 /** 列の見出し（左から順に探す。空白・全角半角の違いは無視） */
 const COLS = {
-  no: ['ANNIN No.', 'ANNINNo', 'ANNIN NO', 'No.'],
+  no: ['ANNIN No.', 'ANNINNo', 'ANNIN NO', 'NEXT No.', 'NEXT NO', 'No.'],
   lastName: ['姓'],
   firstName: ['名'],
   lastKana: ['姓（カナ）', '姓(カナ)', 'セイ'],
@@ -101,13 +185,35 @@ const COLS = {
   method: ['支払方法'],
   paidDate: ['着金日'],
   targetCheck: ['対象月チェック（ダッシュボードB4連動）', '対象月チェック'],
+  enroll: ['在籍状況'],
 };
 
 // ===== 画面 ===============================================================
 
+/** 会社ごとのメニュー（関数名は「menu会社_動作」。下の menuAN_… などの関数がその会社に切り替えて動く） */
+const MENU_ACTIONS = [
+  ['dashboard', '入金ダッシュボードを作成・更新'],
+  ['refresh', '受領管理の色分け・集計・数式を整える'],
+  ['months', '受領管理に次の12ヶ月の列を追加'],
+  ['rename', '受領管理の「入金あり」を「振込」に置き換える'],
+  ['clearUnpaid', '受領管理の「未入金」をすべて空欄にする'],
+  ['fillMethod', '振込の人の支払方法を「振込」にする（空欄の人だけ）'],
+];
+
 function onOpen() {
-  SpreadsheetApp.getUi()
-    .createMenu('ANNIN管理')
+  const ui = SpreadsheetApp.getUi();
+  const brands = availableBrands_(SpreadsheetApp.getActiveSpreadsheet());
+  if (brands.length > 1) {
+    const menu = ui.createMenu('所属者管理').addItem('登録・入金アプリを開く', 'openAppDialog');
+    brands.forEach(function (b) {
+      const sub = ui.createMenu(b.label + '（' + b.key + '）');
+      MENU_ACTIONS.forEach(function (a) { sub.addItem(a[1], 'menu' + b.key + '_' + a[0]); });
+      menu.addSubMenu(sub);
+    });
+    menu.addToUi();
+    return;
+  }
+  ui.createMenu('ANNIN管理')
     .addItem('登録・入金アプリを開く', 'openAppDialog')
     .addItem('入金ダッシュボードを作成・更新', 'buildPaymentDashboard')
     .addSeparator()
@@ -120,22 +226,36 @@ function onOpen() {
     .addToUi();
 }
 
+function menuAN_dashboard() { buildPaymentDashboard('AN'); }
+function menuAN_refresh() { refreshPaymentSheet('AN'); }
+function menuAN_months() { addNextYearMonths('AN'); }
+function menuAN_rename() { renameOldStatuses('AN'); }
+function menuAN_clearUnpaid() { clearUnpaidStatuses('AN'); }
+function menuAN_fillMethod() { fillTransferMethod('AN'); }
+function menuNX_dashboard() { buildPaymentDashboard('NX'); }
+function menuNX_refresh() { refreshPaymentSheet('NX'); }
+function menuNX_months() { addNextYearMonths('NX'); }
+function menuNX_rename() { renameOldStatuses('NX'); }
+function menuNX_clearUnpaid() { clearUnpaidStatuses('NX'); }
+function menuNX_fillMethod() { fillTransferMethod('NX'); }
+
 function openAppDialog() {
   const html = HtmlService.createHtmlOutput(APP_HTML_).setWidth(720).setHeight(760);
-  SpreadsheetApp.getUi().showModalDialog(html, 'ANNIN 登録・入金チェック');
+  SpreadsheetApp.getUi().showModalDialog(html, '登録・入金チェック');
 }
 
 /** ウェブアプリ（スマホから使う場合）。デプロイ時のアクセスは「自分のみ」か組織内に限定すること */
 function doGet() {
   return HtmlService.createHtmlOutput(APP_HTML_)
-    .setTitle('ANNIN 登録・入金チェック')
+    .setTitle('登録・入金チェック')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
 // ===== アプリから呼ばれる関数（google.script.run） =========================
 
-/** 画面の初期表示に使うデータ */
-function getInitData() {
+/** 画面の初期表示に使うデータ（brand：会社のキー。省略するとスプレッドシートにある最初の会社） */
+function getInitData(brand) {
+  useBrand_(brand);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const pay = readTable_(sheet_(ss, SHEET.payment));
   const months = monthColumns_(pay).map(function (m) { return m.ym; });
@@ -151,7 +271,12 @@ function getInitData() {
     statusColors: STATUS.colors,
     methods: PAY_METHODS,
     statusMode: isStatusMode_(pay),
-    startPayments: START_PAYMENTS.map(function (x) { return { key: x.key, label: x.label }; }),
+    hasMethod: pay.col.method !== undefined,
+    startPayments: startPayments_().map(function (x) { return { key: x.key, label: x.label }; }),
+    brand: BRAND.key,
+    brandLabel: BRAND.label,
+    noLabel: BRAND.noLabel,
+    brands: availableBrands_(ss).map(function (b) { return { key: b.key, label: b.label }; }),
   };
 }
 
@@ -160,6 +285,7 @@ function getInitData() {
  * 同じ姓名の人がすでにいて force が false のときは登録せずに { duplicates } を返す（画面で確認する）。
  */
 function registerTalent(form) {
+  useBrand_(form && form.brand);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const f = cleanForm_(form || {});
   return withLock_(function () {
@@ -167,7 +293,7 @@ function registerTalent(form) {
     let no;
     if (f.no !== '') {
       no = Number(f.no);
-      if (used[no]) throw new Error('ANNIN No. ' + no + ' はすでに使われています（次の空き番号：' + nextAnninNo_(ss) + '）');
+      if (used[no]) throw new Error(BRAND.noLabel + ' ' + no + ' はすでに使われています（次の空き番号：' + nextAnninNo_(ss) + '）');
     } else {
       no = nextAnninNo_(ss);
     }
@@ -187,6 +313,7 @@ function registerTalent(form) {
     });
     appendRecord_(sheet_(ss, SHEET.payment), {
       no: no, fullName: fullName, office: f.office, start: f.start, paidCount: 0, lastPaid: '', method: f.method,
+      enroll: BRAND.enrollDefault,
     }, { uncheckMonths: true });
     appendRecord_(sheet_(ss, SHEET.personal), {
       no: no, fullName: fullName, zip: f.zip, address: f.address, phone: f.phone,
@@ -194,13 +321,13 @@ function registerTalent(form) {
     });
     // 開始月の入金：受領管理の開始月にステータスを入れる（その月の列がなければ入れずに知らせる）
     let startNote = '';
-    const sp = START_PAYMENTS.filter(function (x) { return x.key === f.startPayment; })[0];
+    const sp = startPayments_().filter(function (x) { return x.key === f.startPayment; })[0];
     if (sp && sp.status) {
       if (findMonthCol_(readTable_(sheet_(ss, SHEET.payment)), f.start)) {
         setPayments_(ss, [no], f.start, sp.status, { method: f.method || sp.method });
         startNote = f.start + ' を「' + sp.status + '」にしました';
       } else {
-        startNote = '20_受領管理に ' + f.start + ' の列がないため、開始月の入金は入れていません';
+        startNote = SHEET.payment + ' に ' + f.start + ' の列がないため、開始月の入金は入れていません';
       }
     }
     ensureCalcRows_(ss);
@@ -210,7 +337,8 @@ function registerTalent(form) {
 }
 
 /** ANNIN No.（完全一致）か名前・カナ（部分一致）で探し、指定月の入金状況をつけて返す */
-function searchTalents(query, month) {
+function searchTalents(query, month, brand) {
+  useBrand_(brand);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const q = normText_(query);
   if (!q) return [];
@@ -254,20 +382,22 @@ function searchTalents(query, month) {
  * （以前の呼び方 setPayment(no, month, true/false) も使える：true＝振込、false＝空欄。「入金あり」は「振込」として入れる）
  * extra.method：支払方法、extra.date：着金日（yyyy-mm-dd）。空なら変えない。
  */
-function setPayment(no, month, status, extra) {
+function setPayment(no, month, status, extra, brand) {
+  useBrand_(brand);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   return withLock_(function () {
     const res = setPayments_(ss, [no], month, status, extra);
-    if (res.notFound.length) throw new Error('20_受領管理 に ANNIN No. ' + no + ' が見つかりません');
+    if (res.notFound.length) throw new Error(SHEET.payment + ' に ' + BRAND.noLabel + ' ' + no + ' が見つかりません');
     return res;
   });
 }
 
 /** ANNIN No. をまとめて入れる（改行・カンマ・空白区切りの文字列）。status を省略すると「振込」 */
-function setPaymentsBulk(text, month, status, extra) {
+function setPaymentsBulk(text, month, status, extra, brand) {
+  useBrand_(brand);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const nos = parseNoList_(text);
-  if (!nos.length) throw new Error('ANNIN No. を入力してください');
+  if (!nos.length) throw new Error(BRAND.noLabel + ' を入力してください');
   return withLock_(function () { return setPayments_(ss, nos, month, status === undefined ? PAID_DEFAULT : status, extra); });
 }
 
@@ -288,7 +418,7 @@ function setPayments_(ss, nos, month, status, extra) {
   const sh = sheet_(ss, SHEET.payment);
   const pay = readTable_(sh);
   const col = findMonthCol_(pay, ym);
-  if (!col) throw new Error('20_受領管理 に「' + ym + '」の列がありません。先にシートに月の列を追加してください');
+  if (!col) throw new Error(SHEET.payment + ' に「' + ym + '」の列がありません。先にメニューから月の列を追加してください');
   const byNo = rowsByNo_(pay);
   const statusMode = isStatusMode_(pay);
   const ledgerSheet = sheet_(ss, SHEET.ledger);
@@ -582,16 +712,19 @@ function cleanForm_(form) {
 // 変換前の 20_受領管理 は「20_受領管理_変換前_日時」という非表示シートに残す。
 
 /** 受領管理のいちばん上に置く集計行（この下に空行を1行あけて見出し行） */
-const PAY_SUMMARY_ROWS = ['入金済み計'].concat(STATUS.list);
+function paySummaryRows_() {
+  return ['入金済み計'].concat(STATUS.list);
+}
 
-function convertPaymentSheet() {
+function convertPaymentSheet(brand) {
+  useBrand_(brand);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const ui = SpreadsheetApp.getUi();
   const ans = ui.alert('受領管理をステータス形式に変換',
-    '20_受領管理のチェックボックスを、ステータス（' + STATUS.list.join('・') + '）のプルダウンに変えます。\n\n'
+    SHEET.payment + 'のチェックボックスを、ステータス（' + STATUS.list.join('・') + '）のプルダウンに変えます。\n\n'
     + '・チェックあり → 振込\n'
     + '・チェックなし → 空欄\n\n'
-    + '変換前の状態は「20_受領管理_変換前_日時」という非表示のシートに残します。変換しますか？',
+    + '変換前の状態は「' + SHEET.payment + '_変換前_日時」という非表示のシートに残します。変換しますか？',
     ui.ButtonSet.YES_NO);
   if (ans !== ui.Button.YES) return;
   const res = withLock_(function () { return convertPaymentSheet_(ss); });
@@ -604,24 +737,27 @@ function convertPaymentSheet() {
   ].filter(function (x) { return x; }).join('\n\n'), ui.ButtonSet.OK);
 }
 
-function refreshPaymentSheet() {
+function refreshPaymentSheet(brand) {
+  useBrand_(brand);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const res = withLock_(function () { return refreshPaymentSheet_(ss); });
   SpreadsheetApp.getUi().alert('受領管理を整えました', refreshMessage_(res), SpreadsheetApp.getUi().ButtonSet.OK);
 }
 
-function addNextYearMonths() {
+function addNextYearMonths(brand) {
+  useBrand_(brand);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const added = withLock_(function () { return addMonths_(ss, 12); });
   SpreadsheetApp.getUi().alert('月の列を追加しました', added[0] + '〜' + added[added.length - 1] + ' の列を追加しました。',
     SpreadsheetApp.getUi().ButtonSet.OK);
 }
 
-function renameOldStatuses() {
+function renameOldStatuses(brand) {
+  useBrand_(brand);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const ui = SpreadsheetApp.getUi();
   const pairs = Object.keys(STATUS.renamed).map(function (k) { return '「' + k + '」→「' + STATUS.renamed[k] + '」'; }).join('、');
-  const ans = ui.alert('ステータスの名前を置き換える', '20_受領管理の月のマスの ' + pairs + ' に、まとめて置き換えます。よろしいですか？', ui.ButtonSet.YES_NO);
+  const ans = ui.alert('ステータスの名前を置き換える', SHEET.payment + ' の月のマスの ' + pairs + ' に、まとめて置き換えます。よろしいですか？', ui.ButtonSet.YES_NO);
   if (ans !== ui.Button.YES) return;
   const n = withLock_(function () { return renameOldStatuses_(ss); });
   ui.alert('置き換えました', n + 'マスを置き換えました。プルダウン・色分け・集計・ダッシュボードも新しい名前にしました。', ui.ButtonSet.OK);
@@ -656,11 +792,12 @@ function renameOldStatuses_(ss) {
   return n;
 }
 
-function clearUnpaidStatuses() {
+function clearUnpaidStatuses(brand) {
+  useBrand_(brand);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const ui = SpreadsheetApp.getUi();
   const ans = ui.alert('「未入金」を空欄にする',
-    '20_受領管理の月のマスにある「未入金」を、すべての月・すべての人について空欄にします。\n'
+    SHEET.payment + ' の月のマスにある「未入金」を、すべての月・すべての人について空欄にします。\n'
     + '（ダッシュボードの未入金の人数は、入金済みでない人として数えるので変わりません）よろしいですか？', ui.ButtonSet.YES_NO);
   if (ans !== ui.Button.YES) return;
   const n = withLock_(function () { return clearStatus_(ss, '未入金'); });
@@ -688,11 +825,12 @@ function clearStatus_(ss, status) {
   return n;
 }
 
-function fillTransferMethod() {
+function fillTransferMethod(brand) {
+  useBrand_(brand);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const ui = SpreadsheetApp.getUi();
   const ans = ui.alert('支払方法を「振込」にする',
-    '20_受領管理で、どこかの月が「振込」になっていて支払方法が空欄の人を、まとめて「振込」にします。\n'
+    SHEET.payment + ' で、どこかの月が「振込」になっていて支払方法が空欄の人を、まとめて「振込」にします。\n'
     + '（支払方法がすでに入っている人・サブスクだけの人は変えません）よろしいですか？', ui.ButtonSet.YES_NO);
   if (ans !== ui.Button.YES) return;
   const res = withLock_(function () { return fillMethodForPaid_(ss, '振込'); });
@@ -707,7 +845,7 @@ function fillMethodForPaid_(ss, method) {
   const months = monthColumns_(pay);
   const changed = [];
   const col = pay.col.method;
-  if (col === undefined) throw new Error('20_受領管理 に「支払方法」の列が見つかりません。列の見出しを「支払方法」にしてください');
+  if (col === undefined) throw new Error(SHEET.payment + ' に「支払方法」の列が見つかりません。列の見出しを「支払方法」にしてください');
   const first = pay.headerRow + 1;
   const rows = sh.getLastRow() - pay.headerRow;
   if (rows < 1) return changed;
@@ -724,9 +862,9 @@ function fillMethodForPaid_(ss, method) {
 
 function refreshMessage_(res) {
   const lines = [];
-  if (res.added.length) lines.push('20_受領管理に追加した人（台帳にだけいた人）：No.' + res.added.join(', '));
-  if (res.addedPersonal.length) lines.push('30_個人情報に追加した人（住所・口座は空欄）：No.' + res.addedPersonal.join(', '));
-  if (res.duplicates.length) lines.push('⚠ 10_タレント台帳で ANNIN No. が重複しています：No.' + res.duplicates.join(', ') + '（どちらかの番号を直してください）');
+  if (res.added.length) lines.push(SHEET.payment + ' に追加した人（台帳にだけいた人）：No.' + res.added.join(', '));
+  if (res.addedPersonal.length) lines.push(SHEET.personal + ' に追加した人（住所・口座は空欄）：No.' + res.addedPersonal.join(', '));
+  if (res.duplicates.length) lines.push('⚠ ' + SHEET.ledger + ' で ' + BRAND.noLabel + ' が重複しています：No.' + res.duplicates.join(', ') + '（どちらかの番号を直してください）');
   if (!lines.length) lines.push('台帳・受領管理・個人情報の人数はそろっています。');
   return lines.join('\n');
 }
@@ -734,8 +872,8 @@ function refreshMessage_(res) {
 function convertPaymentSheet_(ss) {
   const sh = sheet_(ss, SHEET.payment);
   let pay = readTable_(sh);
-  if (isStatusMode_(pay)) throw new Error('20_受領管理 はすでにステータス形式です');
-  if (pay.col.start === undefined) throw new Error('20_受領管理 に「開始年月」の列が見つかりません');
+  if (isStatusMode_(pay)) throw new Error(SHEET.payment + ' はすでにステータス形式です');
+  if (pay.col.start === undefined) throw new Error(SHEET.payment + ' に「開始年月」の列が見つかりません');
   const months = monthColumns_(pay);
   checkMonthColumns_(months);
 
@@ -775,7 +913,7 @@ function convertPaymentSheet_(ss) {
   // 3. 開始年月の右に「支払方法」「着金日」、4. いちばん上に集計行
   sh.insertColumnsAfter(pay.col.start + 1, 2);
   sh.getRange(pay.headerRow, pay.col.start + 2, 1, 2).setValues([['支払方法', '着金日']]);
-  sh.insertRowsBefore(1, PAY_SUMMARY_ROWS.length + 1);
+  sh.insertRowsBefore(1, paySummaryRows_().length + 1);
   pay = readTable_(sh);
   const range = sh.getRange(pay.headerRow + 1, monthColumns_(pay)[0].index + 1, block.length, months.length);
   range.clearDataValidations();
@@ -827,6 +965,7 @@ function refreshPaymentSheet_(ss, opts) {
   }
 
   // 上の集計行（見出し行の2行上まで）
+  const PAY_SUMMARY_ROWS = paySummaryRows_();
   const top = hdr - PAY_SUMMARY_ROWS.length - 1;
   if (top >= 1) {
     const labelCol = m0 - 1;
@@ -869,7 +1008,7 @@ function refreshPaymentSheet_(ss, opts) {
   rebuildMonthlyTrend_(ss, pay);
   sh.setFrozenRows(hdr);
   sh.setFrozenColumns(2);
-  if (ss.getSheetByName(DASH.sheet)) buildPaymentDashboard_(ss);
+  if (findSheet_(ss, DASH.sheet)) buildPaymentDashboard_(ss);
   return { added: added.payment, addedPersonal: added.personal, duplicates: duplicateNos_(ss) };
 }
 
@@ -884,7 +1023,7 @@ function applyStatusValidation_(sh, pay) {
 
 /** 対象月チェック列が見る対象月のセル：入金ダッシュボードのB4 → 今の数式が見ているセル → ダッシュボードのB4 */
 function targetMonthRef_(ss, sh, pay) {
-  if (ss.getSheetByName(DASH.sheet)) return "'" + DASH.sheet + "'!$B$4";
+  if (findSheet_(ss, DASH.sheet)) return "'" + DASH.sheet + "'!$B$4";
   if (pay.col.targetCheck !== undefined && pay.rows.length) {
     const f = String(sh.getRange(pay.rows[0].rowNumber, pay.col.targetCheck + 1).getFormula() || '');
     const m = f.match(/MATCH\(\s*([^,]+?)\s*,/);
@@ -894,10 +1033,10 @@ function targetMonthRef_(ss, sh, pay) {
 }
 
 function checkMonthColumns_(months) {
-  if (!months.length) throw new Error('20_受領管理 に月の列（YYYY/MM）が見つかりません');
+  if (!months.length) throw new Error(SHEET.payment + ' に月の列（YYYY/MM）が見つかりません');
   for (let i = 1; i < months.length; i++) {
     if (months[i].index !== months[i - 1].index + 1) {
-      throw new Error('20_受領管理 の月の列が「' + months[i - 1].ym + '」と「' + months[i].ym + '」の間で途切れています。月の列は左から順に並べてください');
+      throw new Error(SHEET.payment + ' の月の列が「' + months[i - 1].ym + '」と「' + months[i].ym + '」の間で途切れています。月の列は左から順に並べてください');
     }
   }
 }
@@ -964,7 +1103,7 @@ function fixLedgerFormulas_(ss, pay) {
 
 /** 50_月次推移：月ごとの入金済み数（チェックの TRUE・入金済みのステータスを数える） */
 function rebuildMonthlyTrend_(ss, pay) {
-  const sh = ss.getSheetByName('50_月次推移');
+  const sh = findSheet_(ss, SHEET.trend);
   if (!sh) return;
   const months = monthColumns_(pay);
   const R = "'" + SHEET.payment + "'!";
@@ -1026,17 +1165,14 @@ function nextYm_(ym) {
 // 「入金済み」は、チェックボックスの TRUE か、STATUS.paid のステータス（振込・サブスク）。
 // 「入金対象」は、解約しておらず開始月が来ていて、その月のステータスが STATUS.excluded（当月開始・休止・退所・クーオフ）でない人。
 
-const DASH = {
-  sheet: '01_入金ダッシュボード',
-  calc: '_入金集計',
-  fee: 30000, // 月謝の初期値（ダッシュボードのB5で変更できる）
-};
+// ダッシュボードと計算用のシート名は会社ごとの設定（BRANDS の sheets.dashboard・sheets.calc）。月謝の初期値は 30,000円（B5で変更できる）
 
-function buildPaymentDashboard() {
+function buildPaymentDashboard(brand) {
+  useBrand_(brand);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   withLock_(function () { buildPaymentDashboard_(ss); });
-  ss.setActiveSheet(ss.getSheetByName(DASH.sheet));
-  try { ss.toast('入金ダッシュボードを作成しました', 'ANNIN管理', 5); } catch (e) { /* toast は画面がないときは使えない */ }
+  ss.setActiveSheet(findSheet_(ss, DASH.sheet));
+  try { ss.toast(BRAND.label + ' の入金ダッシュボードを作成しました', '所属者管理', 5); } catch (e) { /* toast は画面がないときは使えない */ }
 }
 
 function buildPaymentDashboard_(ss) {
@@ -1044,9 +1180,9 @@ function buildPaymentDashboard_(ss) {
   const pay = readTable_(paySheet);
   const ledger = readTable_(sheet_(ss, SHEET.ledger));
   ['start', 'office', 'fullName'].forEach(function (k) {
-    if (pay.col[k] === undefined) throw new Error('20_受領管理 に「' + COLS[k][0] + '」の列が見つかりません');
+    if (pay.col[k] === undefined) throw new Error(SHEET.payment + ' に「' + COLS[k][0] + '」の列が見つかりません');
   });
-  if (!monthColumns_(pay).length) throw new Error('20_受領管理 に月の列（YYYY/MM）が見つかりません');
+  if (!monthColumns_(pay).length) throw new Error(SHEET.payment + ' に月の列（YYYY/MM）が見つかりません');
 
   // ---- 計算用シート ----
   const R = "'" + SHEET.payment + "'!";
@@ -1075,15 +1211,15 @@ function buildPaymentDashboard_(ss) {
     + 'INDEX(ARRAYFORMULA(' + ymText(mHdr) + '),1,MAX(FILTER(SEQUENCE(1,COLUMNS(r)),' + paidTest('r') + '))),"")))';
 
   // 2つのシートを先に用意する（お互いを数式で参照するため）
-  let sh = ss.getSheetByName(DASH.sheet);
+  let sh = findSheet_(ss, DASH.sheet);
   const isNew = !sh;
   if (isNew) sh = ss.insertSheet(DASH.sheet, 1);
-  let calc = ss.getSheetByName(DASH.calc);
+  let calc = findSheet_(ss, DASH.calc);
   if (!calc) calc = ss.insertSheet(DASH.calc);
   calc.clear();
   const needRows = paySheet.getMaxRows() + 1000;
   if (calc.getMaxRows() < needRows) calc.insertRowsAfter(calc.getMaxRows(), needRows - calc.getMaxRows());
-  calc.getRange(1, 1, 1, 11).setValues([['ANNIN No.', '姓名', '所属事務所', '開始年月', '入金月数', '最終入金月', '開始(数値)', '解約', '対象月入金', '前月入金', '対象月ステータス']]);
+  calc.getRange(1, 1, 1, 11).setValues([[BRAND.noLabel, '姓名', '所属事務所', '開始年月', '入金月数', '最終入金月', '開始(数値)', '解約', '対象月入金', '前月入金', '対象月ステータス']]);
   // N列：支払方法（L:M は対象月などの計算用セル）
   const hasMethod = statusMode && pay.col.method !== undefined;
   if (hasMethod) {
@@ -1134,7 +1270,7 @@ function buildPaymentDashboard_(ss) {
   const target = 'COUNTIFS(' + col('A') + ',"<>",' + col('H') + ',FALSE,' + col('G') + ',"<="&' + C + '$M$2' + excluded;
   const rate = function (paid, all) { return '=IF(' + all + '=0,"-",' + paid + '/' + all + ')'; };
 
-  sh.getRange('A1').setValue('入金ダッシュボード').setFontSize(16).setFontWeight('bold');
+  sh.getRange('A1').setValue('入金ダッシュボード（' + BRAND.label + '）').setFontSize(16).setFontWeight('bold');
   sh.getRange('A3:C5').setValues([
     ['対象月（空欄＝今月）', '', '← プルダウンで過去の月も選べます。空欄にすると毎月自動で今月になります'],
     ['表示中の月', '', ''],
@@ -1144,7 +1280,7 @@ function buildPaymentDashboard_(ss) {
   sh.getRange('B3').setDataValidation(SpreadsheetApp.newDataValidation()
     .requireValueInList(monthColumns_(pay).map(function (m) { return m.ym; }).reverse(), true).setAllowInvalid(true).build());
   sh.getRange('B4').setFormula('=IF(B3="",TEXT(TODAY(),"yyyy/mm"),IF(ISNUMBER(B3),TEXT(B3,"yyyy/mm"),TRIM(B3)))').setFontWeight('bold');
-  sh.getRange('C4').setFormula('=IF(' + C + 'M5=0,"⚠ 20_受領管理にこの月の列がありません","")').setFontColor('#b42318');
+  sh.getRange('C4').setFormula('=IF(' + C + 'M5=0,"⚠ ' + SHEET.payment + ' にこの月の列がありません","")').setFontColor('#b42318');
   sh.getRange('B5').setBackground('#fff2cc').setNumberFormat('#,##0');
 
   sh.getRange('A7').setValue('■ サマリー').setFontWeight('bold');
@@ -1226,7 +1362,7 @@ function buildPaymentDashboard_(ss) {
         .concat(['=SUM(B' + r + ':' + lastC + r + ')']);
     })).setNumberFormat('#,##0');
     sh.getRange(mRow0 + methods.length, 1, 1, headers.length).setFontWeight('bold');
-    sh.getRange(mRow0, headers.length + 1).setValue('支払方法は 20_受領管理 の「支払方法」列（人ごと）で分けています').setFontColor('#656d76');
+    sh.getRange(mRow0, headers.length + 1).setValue('支払方法は ' + SHEET.payment + ' の「支払方法」列（人ごと）で分けています').setFontColor('#656d76');
     tStart += methods.length + 4;
   }
   sh.getRange(tStart, 1).setValue('■ 月別の入金済み数（直近12ヶ月）').setFontWeight('bold');
@@ -1258,7 +1394,7 @@ function buildPaymentDashboard_(ss) {
     .build());
 
   sh.getRange('G7').setFormula('="■ 未入金者一覧（"&B10&"人）"').setFontWeight('bold');
-  sh.getRange('G8:M8').setValues([['ANNIN No.', '姓名', '所属', '開始年月', '入金月数', '最終入金月', 'ステータス']]).setFontWeight('bold').setBackground('#fdecea');
+  sh.getRange('G8:M8').setValues([[BRAND.noLabel, '姓名', '所属', '開始年月', '入金月数', '最終入金月', 'ステータス']]).setFontWeight('bold').setBackground('#fdecea');
   const notExcluded = STATUS.excluded.map(function (st) { return ',' + col('K') + '<>"' + st + '"'; }).join('');
   sh.getRange('G9').setFormula('=IFERROR(SORT(FILTER({' + C + 'A2:F,' + C + 'K2:K},' + col('A') + '<>"",' + col('H') + '=FALSE,' + col('G') + '<=' + C + '$M$2,' + col('I') + '=FALSE' + notExcluded + '),1,TRUE),"未入金者はいません")');
 
@@ -1284,7 +1420,7 @@ function colLetter_(n) {
 
 /** 受領管理に行が増えたとき、計算用シートの行が足りなくならないようにする */
 function ensureCalcRows_(ss) {
-  const calc = ss.getSheetByName(DASH.calc);
+  const calc = findSheet_(ss, DASH.calc);
   if (!calc) return;
   const need = sheet_(ss, SHEET.payment).getMaxRows() + 100;
   if (calc.getMaxRows() < need) calc.insertRowsAfter(calc.getMaxRows(), need - calc.getMaxRows() + 900);
@@ -1293,9 +1429,18 @@ function ensureCalcRows_(ss) {
 // ===== 小さな関数 ==========================================================
 
 function sheet_(ss, name) {
-  const sh = ss.getSheetByName(name);
+  const sh = findSheet_(ss, name);
   if (!sh) throw new Error('シート「' + name + '」が見つかりません');
   return sh;
+}
+
+/** シートを名前で探す（前後の空白は無視）。なければ null */
+function findSheet_(ss, name) {
+  const sh = ss.getSheetByName(name);
+  if (sh) return sh;
+  if (!ss.getSheets) return null;
+  const key = String(name).trim();
+  return ss.getSheets().filter(function (x) { return String(x.getName()).trim() === key; })[0] || null;
 }
 
 function isDate_(v) {
@@ -1480,7 +1625,8 @@ const APP_HTML_ = `<!doctype html>
 </head>
 <body>
 <div class="wrap">
-  <h1>ANNIN 登録・入金チェック</h1>
+  <h1><span id="brandTitle"></span>登録・入金チェック</h1>
+  <div class="tabs" id="brandTabs" style="display:none"></div>
   <div class="tabs">
     <button id="tab-reg" class="on" onclick="showTab('reg')">新規登録</button>
     <button id="tab-pay" onclick="showTab('pay')">入金チェック</button>
@@ -1492,7 +1638,7 @@ const APP_HTML_ = `<!doctype html>
       <h2>基本情報</h2>
       <div class="grid">
         <div class="full">
-          <label>① ANNIN No.</label>
+          <label>① <span class="noLabel">No.</span></label>
           <input name="no" inputmode="numeric" placeholder="空欄なら自動で振ります">
           <div class="hint" id="nextNoHint">読み込み中…</div>
         </div>
@@ -1507,7 +1653,7 @@ const APP_HTML_ = `<!doctype html>
         <div><label class="req">⑤ 開始月</label><input name="start" type="month" required></div>
         <div><label>性別（任意）</label><select name="gender" id="genderSel"><option value="">－</option></select></div>
         <div><label>支払方法（任意）</label><select name="method" id="methodSel"><option value="">－</option></select></div>
-        <div class="full"><label>⑤ 開始月の入金（登録と同時に 20_受領管理 の開始月に入ります）</label><div class="seg" id="startPaySeg"></div></div>
+        <div class="full"><label>⑤ 開始月の入金（登録と同時に受領管理の開始月に入ります）</label><div class="seg" id="startPaySeg"></div></div>
       </div>
     </div>
     <div class="card">
@@ -1532,21 +1678,21 @@ const APP_HTML_ = `<!doctype html>
   </form>
 
   <div id="pane-pay" style="display:none">
-    <div class="note" id="modeNote" style="display:none">20_受領管理はまだチェックボックス形式です。振込・サブスクは「チェックあり」、それ以外は「チェックなし」として記録されます（支払方法・着金日は記録されません）。メニュー「ANNIN管理 → 受領管理をステータス形式に変換」を実行すると、ステータスのまま記録できます。</div>
+    <div class="note" id="modeNote" style="display:none">受領管理はまだチェックボックス形式です。振込・サブスクは「チェックあり」、それ以外は「チェックなし」として記録されます（支払方法・着金日は記録されません）。メニュー「受領管理をステータス形式に変換」を実行すると、ステータスのまま記録できます。</div>
     <div class="card">
       <h2>探して入力</h2>
       <div class="row">
         <div><label>対象月</label><select id="monthSel" onchange="if(lastResults.length)doSearch()"></select></div>
       </div>
       <div class="row" style="margin-top:10px">
-        <div><label>ANNIN No. または 名前・カナ</label><input id="q" placeholder="例：123 / 山田 / ヤマダ" onkeydown="if(event.key==='Enter'){event.preventDefault();doSearch();}"></div>
+        <div><label><span class="noLabel">No.</span> または 名前・カナ</label><input id="q" placeholder="例：123 / 山田 / ヤマダ" onkeydown="if(event.key==='Enter'){event.preventDefault();doSearch();}"></div>
         <button class="btn" type="button" onclick="doSearch()">検索</button>
       </div>
       <div id="results" style="margin-top:12px"></div>
     </div>
     <div class="card">
       <h2>まとめて入力</h2>
-      <label>ANNIN No.（改行・カンマ・空白区切りで貼り付け）</label>
+      <label><span class="noLabel">No.</span>（改行・カンマ・空白区切りで貼り付け）</label>
       <textarea id="bulk" placeholder="12&#10;45&#10;1203"></textarea>
       <div class="chips" id="bulkPresets"></div>
       <div class="grid" style="margin-top:10px">
@@ -1583,19 +1729,31 @@ function showTab(t) {
 
 function init(d) {
   INIT = d;
+  // 会社の切り替え（スプレッドシートに複数の会社のシートがあるときだけ出す）
+  var bt = document.getElementById('brandTabs');
+  bt.style.display = d.brands.length > 1 ? '' : 'none';
+  bt.innerHTML = d.brands.map(function (b, k) {
+    return '<button type="button" class="' + (b.key === d.brand ? 'on' : '') + '" onclick="switchBrand(' + k + ')">' + esc(b.label) + '（' + esc(b.key) + '）</button>';
+  }).join('');
+  document.getElementById('brandTitle').textContent = d.brands.length > 1 ? d.brandLabel + '　' : '';
+  Array.prototype.forEach.call(document.querySelectorAll('.noLabel'), function (el) { el.textContent = d.noLabel; });
+  lastResults = [];
+  document.getElementById('results').innerHTML = '';
   document.getElementById('nextNoHint').textContent = '次の番号：' + d.nextNo + '（既存の番号とかぶらないように自動で振ります）';
   document.getElementById('officeSeg').innerHTML = d.offices.map(function (o, i) {
     return '<label><input type="radio" name="office" value="' + esc(o) + '"' + (i === 0 ? ' required' : '') + '><span>' + esc(o) + '</span></label>';
   }).join('');
-  document.getElementById('genderSel').innerHTML += d.genders.map(function (g) { return '<option>' + esc(g) + '</option>'; }).join('');
+  document.getElementById('genderSel').innerHTML = '<option value="">－</option>' + d.genders.map(function (g) { return '<option>' + esc(g) + '</option>'; }).join('');
   document.getElementById('typeSel').innerHTML = d.accountTypes.map(function (g) { return '<option>' + esc(g) + '</option>'; }).join('');
-  document.getElementById('methodSel').innerHTML += d.methods.map(function (g) { return '<option>' + esc(g) + '</option>'; }).join('');
+  document.getElementById('methodSel').innerHTML = '<option value="">－</option>' + d.methods.map(function (g) { return '<option>' + esc(g) + '</option>'; }).join('');
+  document.getElementById('methodSel').disabled = !d.hasMethod;
   document.getElementById('startPaySeg').innerHTML = d.startPayments.map(function (x, i) {
     return '<label><input type="radio" name="startPayment" value="' + esc(x.key) + '"' + (i === 0 ? ' checked' : '') + '><span>' + esc(x.label) + '</span></label>';
   }).join('');
   document.getElementById('bulkStatus').innerHTML = statusOptions('振込', false);
-  document.getElementById('bulkMethod').innerHTML = methodOptions(d.statusMode ? '振込' : '');
-  document.getElementById('bulkPresets').innerHTML = QUICK.slice(0, 2).map(function (q, k) {
+  document.getElementById('bulkMethod').innerHTML = methodOptions(d.hasMethod ? '振込' : '');
+  document.getElementById('bulkMethod').disabled = !d.hasMethod;
+  document.getElementById('bulkPresets').innerHTML = quickList().slice(0, 2).map(function (q, k) {
     var c = d.statusColors[q.status];
     return '<button type="button" style="background:' + c[0] + ';color:' + c[1] + '" onclick="bulkPreset(' + k + ')">' + esc(q.label) + 'にする</button>';
   }).join('');
@@ -1605,6 +1763,13 @@ function init(d) {
   var months = d.months.slice();
   sel.innerHTML = months.map(function (m) { return '<option' + (m === d.currentMonth ? ' selected' : '') + '>' + esc(m) + '</option>'; }).join('');
   if (months.indexOf(d.currentMonth) < 0 && months.length) sel.value = months[months.length - 1];
+}
+
+function switchBrand(k) {
+  var key = INIT.brands[k].key;
+  if (key === INIT.brand) return;
+  clearMsg();
+  call('getInitData', [key], init);
 }
 
 function formData(force) {
@@ -1617,6 +1782,7 @@ function formData(force) {
   });
   o.start = (o.start || '').replace('-', '/');
   o.force = !!force;
+  o.brand = INIT.brand;
   return o;
 }
 
@@ -1631,7 +1797,7 @@ function submitReg(ev, force) {
       if (confirm('同じ名前の人がすでに登録されています。\\n\\n' + list + '\\n\\n別人として登録しますか？')) submitReg(null, true);
       return;
     }
-    showMsg('登録しました：ANNIN No. ' + res.no + '　' + res.fullName + (res.startNote ? '\\n' + res.startNote : ''), true);
+    showMsg('登録しました：' + INIT.noLabel + ' ' + res.no + '　' + res.fullName + (res.startNote ? '\\n' + res.startNote : ''), true);
     document.getElementById('pane-reg').reset();
     document.querySelector('[name=start]').value = INIT.currentMonth.replace('/', '-');
     document.getElementById('nextNoHint').textContent = '次の番号：' + res.nextNo + '（既存の番号とかぶらないように自動で振ります）';
@@ -1665,7 +1831,7 @@ function doSearch() {
   var q = document.getElementById('q').value.trim();
   if (!q) return;
   document.getElementById('results').innerHTML = '<div class="small">検索中…</div>';
-  call('searchTalents', [q, month()], renderResults);
+  call('searchTalents', [q, month(), INIT.brand], renderResults);
 }
 
 function renderResults(list) {
@@ -1677,14 +1843,14 @@ function renderResults(list) {
       var head = '<div class="top"><div><b>No.' + r.no + '　' + esc(r.name) + '</b><div class="small">' + esc(r.kana) + '　' + esc(r.office) +
         '　' + esc(r.start) + '開始　入金' + r.paidCount + 'ヶ月　' + esc(r.status) + (r.method ? '　' + esc(r.method) : '') + '</div></div>' +
         '<div>' + esc(month()) + '<br>' + badge(r.monthStatus) + '</div></div>';
-      if (!r.inPayment) return '<div class="person">' + head + '<div class="small">20_受領管理に行がありません（メニュー「受領管理の色分け・集計・数式を整える」で追加されます）</div></div>';
-      var chips = '<div class="chips">' + QUICK.map(function (q, k) {
+      if (!r.inPayment) return '<div class="person">' + head + '<div class="small">受領管理に行がありません（メニュー「受領管理の色分け・集計・数式を整える」で追加されます）</div></div>';
+      var chips = '<div class="chips">' + quickList().map(function (q, k) {
         var c = INIT.statusColors[q.status];
         return '<button type="button" style="background:' + c[0] + ';color:' + c[1] + '" onclick="quickSet(' + i + ',' + k + ')">' + esc(q.label) + '</button>';
       }).join('') + '</div>';
       var controls = '<div class="controls">' +
         '<select id="st' + i + '">' + statusOptions(r.monthStatus || '振込', true) + '</select>' +
-        '<select id="me' + i + '"' + (INIT.statusMode ? '' : ' disabled') + '>' + methodOptions('') + '</select>' +
+        '<select id="me' + i + '"' + (INIT.hasMethod ? '' : ' disabled') + '>' + methodOptions('') + '</select>' +
         '<input id="dt' + i + '" type="date"' + (INIT.statusMode ? '' : ' disabled') + ' title="着金日（任意）">' +
         '<button class="btn" type="button" style="padding:8px 14px" onclick="saveRow(' + i + ')">保存</button></div>';
       return '<div class="person">' + head + chips + controls + '</div>';
@@ -1699,13 +1865,19 @@ var QUICK = [
   { label: '休止', status: '休止', method: '' },
   { label: '退所', status: '退所', method: '' },
 ];
+// その会社のステータス・支払方法にあるボタンだけ出す
+function quickList() {
+  return QUICK.filter(function (q) { return INIT.statuses.indexOf(q.status) >= 0; });
+}
 function bulkPreset(k) {
-  document.getElementById('bulkStatus').value = QUICK[k].status;
-  document.getElementById('bulkMethod').value = INIT.statusMode ? QUICK[k].method : '';
+  var q = quickList()[k];
+  document.getElementById('bulkStatus').value = q.status;
+  document.getElementById('bulkMethod').value = INIT.hasMethod && INIT.methods.indexOf(q.method) >= 0 ? q.method : '';
 }
 function quickSet(i, k) {
-  document.getElementById('st' + i).value = QUICK[k].status;
-  if (INIT.statusMode && QUICK[k].method) document.getElementById('me' + i).value = QUICK[k].method;
+  var q = quickList()[k];
+  document.getElementById('st' + i).value = q.status;
+  if (INIT.hasMethod && q.method && INIT.methods.indexOf(q.method) >= 0) document.getElementById('me' + i).value = q.method;
   saveRow(i);
 }
 
@@ -1714,7 +1886,7 @@ function saveRow(i) {
   var status = document.getElementById('st' + i).value;
   var extra = { method: document.getElementById('me' + i).value, date: document.getElementById('dt' + i).value };
   if (!status && !confirm('No.' + r.no + ' ' + r.name + ' の ' + month() + ' を空欄に戻しますか？')) return;
-  call('setPayment', [r.no, month(), status, extra], function (res) {
+  call('setPayment', [r.no, month(), status, extra, INIT.brand], function (res) {
     showMsg('No.' + r.no + ' ' + r.name + '：' + month() + ' を「' + (status || '空欄') + '」にしました' + (res.done.length ? '' : '（変更なし）'), true);
     doSearch();
   });
@@ -1728,7 +1900,7 @@ function doBulk() {
   var extra = { method: document.getElementById('bulkMethod').value, date: document.getElementById('bulkDate').value };
   if (!confirm(month() + ' に「' + status + '」をまとめて入れます。よろしいですか？')) return;
   btn.disabled = true;
-  call('setPaymentsBulk', [text, month(), status, extra], function (res) {
+  call('setPaymentsBulk', [text, month(), status, extra, INIT.brand], function (res) {
     var lines = [res.month + '：' + res.done.length + '件を「' + res.status + '」にしました'];
     if (res.done.length) lines.push('　→ ' + res.done.join(', '));
     if (res.already.length) lines.push('すでに「' + res.status + '」：' + res.already.join(', '));

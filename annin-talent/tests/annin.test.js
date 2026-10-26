@@ -633,3 +633,119 @@ test('支払方法の見出しを書き換えても、変換済みとして動�
   assert.ok(!ss.sheets['01_入金ダッシュボード'].cells.some((r) => r && r[0] === '■ 支払方法別（対象月の入金済み）'));
   assert.throws(() => ctx.fillMethodForPaid_(ss, '振込'), /支払方法」の列が見つかりません/);
 });
+
+// ---- 1つのスプレッドシートに ANNIN（AN_）と NEXT（NX_）がある場合 ----
+function makeBrandFixture() {
+  const blank = (n) => Array.from({ length: n }, () => []);
+  const ledgerHead = (no) => [no, '姓', '名', '姓（カナ）', '名（カナ）', '性別', '開始年月', '所属事務所', '入金月数', '最終入金月', '銀行情報登録', '解約', 'ステータス', '備考'];
+  const personalHead = (no) => [no, '姓名', '郵便番号', '住所', '電話番号', '続柄', '銀行名', '支店名', '区分', '口座名義', '口座番号'];
+  const sheets = {};
+  const add = (sh) => { sheets[sh.name] = sh; return sh; };
+  // AN：見出しは11行目、在籍状況（元の支払方法）と REALITY成功報酬（元の着金日）、台帳のシート名の後ろに空白
+  add(new FakeSheet('AN_タレント台帳 ', [ledgerHead('ANNIN No.'), [1, '本間', '匠', 'ホンマ', 'タクミ', '男', '2026/08', '東京', '', '', '', false, '', '']]));
+  add(new FakeSheet('AN_受領管理', [...blank(10),
+    ['ANNIN No.', '姓名', '所属事務所', '開始年月', '在籍状況', 'REALITY\n成功報酬', '2026/09', '2026/10', '2026/11', '入金月数', '最終入金月', '対象月チェック（ダッシュボードB4連動）'],
+    [1, '本間 匠', '東京', '2026/08', '', '', '振込', '', '', 1, '2026/09', false]]));
+  add(new FakeSheet('AN_個人情報（銀行口座）', [['※'], personalHead('ANNIN No.'), [1, '本間 匠']]));
+  add(new FakeSheet('AN_月次推移 ', [['年月', '受領者数', '前月差']]));
+  // NX：見出しは15行目、在籍状況・支払方法あり、No. が大きい
+  add(new FakeSheet('NX_タレント台帳', [ledgerHead('NEXT No.'), [6845, '結城', '竣', 'ユウキ', 'シュン', '男', '2026/08', '東京', '', '', '', false, '', ''], [6846, '難波', '美優', 'ナンバ', 'ミユ', '女', '2026/09', '大阪', '', '', '', true, '', '']]));
+  add(new FakeSheet('NX_受領管理', [...blank(14),
+    ['NEXT No.', '姓名', '所属事務所', '開始年月', '在籍状況', '支払方法', '2026/09', '2026/10', '2026/11', '入金月数', '最終入金月', '対象月チェック（ダッシュボードB4連動）', '要確認メモ（統合時）'],
+    [6845, '結城 竣', '東京', '2026/08', '在籍', 'クレジット', 'サブスク', '', '', 1, '2026/09', false, ''],
+    [6846, '難波 美優', '大阪', '2026/09', '解約', '振込', 'マネ費免除', '', '', 0, '', false, '']]));
+  add(new FakeSheet('NX_個人情報（銀行口座）', [['※'], personalHead('NEXT No.'), [6845, '結城 竣'], [6846, '難波 美優']]));
+  add(new FakeSheet('NX_月次推移', [['年月', '受領者数', '前月差']]));
+  add(new FakeSheet('ANNIN売上進捗', [['売上']]));
+  const ss = { sheets, getSheetByName: (n) => sheets[n] || null, getSheets: () => Object.values(sheets) };
+  withStructureSupport(ss);
+  ss.getSheets = () => Object.values(sheets);
+  const ctx = loadWithDashboard(ss);
+  ctx.SpreadsheetApp.newConditionalFormatRule = () => chain({});
+  ctx.currentYm_ = () => '2026/10';
+  return { ss, ctx, sheets };
+}
+
+test('AN と NX：会社ごとのシートに登録・入金し、番号・ステータス・支払方法は会社ごと', () => {
+  const { ctx, sheets } = makeBrandFixture();
+  const an = ctx.getInitData('AN');
+  assert.deepEqual([...an.brands.map((b) => b.key)], ['AN', 'NX']);
+  assert.equal(an.noLabel, 'ANNIN No.');
+  assert.equal(an.nextNo, 2);
+  assert.equal(an.statuses.length, 8);
+  assert.equal(an.hasMethod, false);
+  assert.ok(!an.startPayments.some((x) => x.key === 'newsub'));
+  const nx = ctx.getInitData('NX');
+  assert.equal(nx.brand, 'NX');
+  assert.equal(nx.noLabel, 'NEXT No.');
+  assert.equal(nx.nextNo, 6847);
+  assert.ok(nx.statuses.includes('マネ費免除'));
+  assert.equal(nx.hasMethod, true);
+  assert.deepEqual([...nx.methods], ['振込', 'クレジット', '特例（クレジット+振込）', 'サブスク']);
+  assert.ok(nx.startPayments.some((x) => x.key === 'newsub'));
+  // 省略すると最初の会社（AN）
+  assert.equal(ctx.getInitData().brand, 'AN');
+
+  // NX に登録：在籍状況＝在籍、開始月にサブスク新規、支払方法
+  const reg = ctx.registerTalent({ ...FORM, brand: 'NX', startPayment: 'newsub', method: 'クレジット' });
+  assert.equal(reg.no, 6847);
+  const nxPay = sheets['NX_受領管理'].cells;
+  assert.deepEqual(nxPay[17].slice(0, 9), [6847, '田中 花子', '大阪', '2026/10', '在籍', 'クレジット', '', 'サブスク新規', '']);
+  assert.equal(sheets['NX_タレント台帳'].cells[3][0], 6847);
+  assert.equal(sheets['NX_個人情報（銀行口座）'].cells[4][0], 6847);
+  assert.equal(sheets['AN_受領管理'].cells.length, 12); // AN は変わらない
+
+  // AN に登録（台帳のシート名の後ろに空白があっても見つかる）、在籍状況は空欄
+  const regAn = ctx.registerTalent({ ...FORM, brand: 'AN', startPayment: 'transfer' });
+  assert.equal(regAn.no, 2);
+  assert.deepEqual(sheets['AN_受領管理'].cells[12].slice(0, 8), [2, '田中 花子', '大阪', '2026/10', '', '', '', '振込']);
+  assert.equal(sheets['AN_タレント台帳 '].cells[2][0], 2);
+
+  // 入金：NX だけのステータス、AN にはないステータスは弾く
+  ctx.setPayment(6845, '2026/10', 'マネ費免除', {}, 'NX');
+  assert.equal(nxPay[15][7], 'マネ費免除');
+  assert.throws(() => ctx.setPayment(1, '2026/10', 'マネ費免除', {}, 'AN'), /選べません/);
+  const hit = ctx.searchTalents('結城', '2026/09', 'NX')[0];
+  assert.equal(hit.monthStatus, 'サブスク');
+  assert.equal(hit.paid, true);
+  assert.equal(hit.method, 'クレジット');
+  assert.equal(ctx.searchTalents('結城', '2026/09', 'AN').length, 0);
+  const bulk = ctx.setPaymentsBulk('6845 6846', '2026/11', '振込予定', {}, 'NX');
+  assert.deepEqual([...bulk.done], [6845, 6846]);
+  assert.equal(ctx.searchTalents('6846', '2026/11', 'NX')[0].paid, false); // 振込予定は入金済みではない
+});
+
+test('AN と NX：整え直し・ダッシュボードは会社ごとのシート名で作る', () => {
+  const { ss, ctx, sheets } = makeBrandFixture();
+  ctx.useBrand_('NX');
+  ctx.refreshPaymentSheet_(ss);
+  const nxPay = sheets['NX_受領管理'];
+  // 集計行は13行（入金済み計＋12ステータス）、見出しは15行目
+  assert.equal(nxPay.cells[0][5], '入金済み計');
+  assert.equal(nxPay.cells[12][5], 'マネ費免除');
+  assert.equal(nxPay.formulasA1['1,7'], '=SUM(COUNTIF(G16:G,{"振込","サブスク","サブスク新規","入金あり"}))');
+  assert.equal(nxPay.formulasA1['16,10'], '=SUM(COUNTIF(G16:I16,{"振込","サブスク","サブスク新規","入金あり"}))');
+  assert.equal(sheets['NX_タレント台帳'].formulasA1['2,9'], "=IFERROR(INDEX('NX_受領管理'!$J:$J,MATCH($A2,'NX_受領管理'!$A:$A,0)),0)");
+  assert.match(sheets['NX_月次推移'].formulasA1['2,2'], /'NX_受領管理'!G16:G/);
+
+  ctx.buildPaymentDashboard('NX');
+  const dash = sheets['NX_入金ダッシュボード'];
+  const calc = sheets['NX__入金集計'];
+  assert.equal(dash.cells[0][0], '入金ダッシュボード（NEXT）');
+  assert.equal(calc.hidden, true);
+  assert.match(calc.formulasA1['2,8'], /VLOOKUP\('NX_受領管理'!A16:A,'NX_タレント台帳'!A2:N,12,FALSE\)/);
+  assert.match(dash.formulasA1['8,2'], /'NX__入金集計'!K2:K,"<>マネ費免除"/);
+  Object.values(dash.formulasA1).concat(Object.values(calc.formulasA1)).forEach(checkFormula);
+  assert.ok(dash.cells.some((r) => r && r[0] === '■ 支払方法別（対象月の入金済み）'));
+
+  // AN：台帳のシート名の後ろの空白も含めて数式に入る。支払方法の列がないので支払方法別は出ない
+  ctx.buildPaymentDashboard('AN');
+  const anCalc = sheets['AN__入金集計'];
+  assert.match(anCalc.formulasA1['2,8'], /VLOOKUP\('AN_受領管理'!A12:A,'AN_タレント台帳 '!A2:N,12,FALSE\)/);
+  assert.ok(!sheets['AN_入金ダッシュボード'].cells.some((r) => r && r[0] === '■ 支払方法別（対象月の入金済み）'));
+  ctx.useBrand_('AN');
+  ctx.refreshPaymentSheet_(ss);
+  assert.equal(sheets['AN_タレント台帳 '].formulasA1['2,9'], "=IFERROR(INDEX('AN_受領管理'!$J:$J,MATCH($A2,'AN_受領管理'!$A:$A,0)),0)");
+  assert.match(sheets['AN_月次推移 '].formulasA1['2,2'], /'AN_受領管理'!G12:G/);
+  assert.equal(sheets['AN_受領管理'].formulasA1['12,12'], "=IFERROR(ISNUMBER(MATCH(INDEX(G12:I12,MATCH('AN_入金ダッシュボード'!$B$4,G$11:I$11,0)),{\"振込\",\"サブスク\",\"入金あり\"},0)),FALSE)");
+});
