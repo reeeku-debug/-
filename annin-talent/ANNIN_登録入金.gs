@@ -324,7 +324,7 @@ function registerTalent(form) {
     let startNote = '';
     const sp = startPayments_().filter(function (x) { return x.key === f.startPayment; })[0];
     if (sp && sp.status) {
-      if (findMonthCol_(readTable_(sheet_(ss, SHEET.payment)), f.start)) {
+      if (findMonthCol_(readTable_(sheet_(ss, SHEET.payment), { maxDataRows: 5 }), f.start)) {
         setPayments_(ss, [no], f.start, sp.status, { method: f.method || sp.method });
         startNote = f.start + ' を「' + sp.status + '」にしました';
       } else {
@@ -345,8 +345,8 @@ function searchTalents(query, month, brand) {
   if (!q) return [];
   const ym = normYm_(month);
   const ledger = readTable_(sheet_(ss, SHEET.ledger));
-  const pay = readTable_(sheet_(ss, SHEET.payment));
-  const payRows = rowsByNo_(pay);
+  const paySheet = sheet_(ss, SHEET.payment);
+  const pay = readIndex_(paySheet);
   const monthCol = findMonthCol_(pay, ym);
   const isNo = /^\d+$/.test(q);
 
@@ -358,8 +358,8 @@ function searchTalents(query, month, brand) {
     const name = String(L(row, 'lastName')) + ' ' + String(L(row, 'firstName'));
     const kana = String(L(row, 'lastKana')) + ' ' + String(L(row, 'firstKana'));
     const hit = isNo ? String(no) === q : normText_(name).indexOf(q) >= 0 || normText_(kana).indexOf(q) >= 0;
-    if (!hit) return;
-    const p = payRows[no];
+    if (!hit || out.length >= 50) return;
+    const p = pay.rowByNo[no] ? readRow_(paySheet, pay, pay.rowByNo[no]) : null;
     out.push({
       no: no,
       name: name.trim(),
@@ -417,22 +417,22 @@ function setPayments_(ss, nos, month, status, extra) {
   if (method && PAY_METHODS.indexOf(method) < 0) throw new Error('支払方法「' + method + '」は選べません');
   const date = extra.date ? String(extra.date).replace(/-/g, '/') : '';
   const sh = sheet_(ss, SHEET.payment);
-  const pay = readTable_(sh);
+  const pay = readIndex_(sh);
   const col = findMonthCol_(pay, ym);
   if (!col) throw new Error(SHEET.payment + ' に「' + ym + '」の列がありません。先にメニューから月の列を追加してください');
-  const byNo = rowsByNo_(pay);
   const statusMode = isStatusMode_(pay);
   const ledgerSheet = sheet_(ss, SHEET.ledger);
-  const ledger = readTable_(ledgerSheet);
-  const ledgerByNo = rowsByNo_(ledger);
+  const ledger = readIndex_(ledgerSheet);
+  const rowCache = {};
 
   const done = [];
   const already = [];
   const notFound = [];
   nos.forEach(function (n) {
     const no = toNo_(n);
-    const p = no === null ? null : byNo[no];
-    if (!p) { notFound.push(String(n)); return; }
+    const rowNumber = no === null ? 0 : pay.rowByNo[no];
+    if (!rowNumber) { notFound.push(String(n)); return; }
+    const p = rowCache[no] || (rowCache[no] = readRow_(sh, pay, rowNumber));
     let changed = false;
     if (statusMode) {
       if (method && pay.col.method !== undefined && String(p.values[pay.col.method]) !== method) {
@@ -457,7 +457,7 @@ function setPayments_(ss, nos, month, status, extra) {
         cellRange.setValue(value);
       }
       p.values[col.index] = value;
-      refreshPaidSummary_(sh, pay, p, ledgerSheet, ledger, ledgerByNo[no]);
+      refreshPaidSummary_(sh, pay, p, ledgerSheet, ledger, ledger.rowByNo[no] ? { rowNumber: ledger.rowByNo[no] } : null);
       changed = true;
     }
     (changed ? done : already).push(no);
@@ -504,9 +504,9 @@ function lastPaid_(pay, values) {
  */
 function appendRecord_(sh, data, opts) {
   opts = opts || {};
-  const t = readTable_(sh);
+  const t = readIndex_(sh);
   const width = t.headers.length;
-  const lastData = t.rows.length ? t.rows[t.rows.length - 1] : null;
+  const lastData = t.lastDataRow ? readRow_(sh, t, t.lastDataRow) : null;
   const target = lastData ? lastData.rowNumber + 1 : t.headerRow + 1;
   if (target > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 1);
 
@@ -595,6 +595,30 @@ function readTable_(sh, opts) {
     rows.push({ rowNumber: r + 1, values: values[r] });
   }
   return { headerRow: headerRow + 1, headers: headers, col: col, rows: rows };
+}
+
+/**
+ * 見出し・列の位置と「番号 → 行番号」だけを読む（全列・全行を読まないので、人数が多くても速い）。
+ * rows は先頭の数百行だけ（形式の判定用）。1人分の行は readRow_ で読む。
+ */
+function readIndex_(sh) {
+  const t = readTable_(sh, { maxDataRows: 300 });
+  const lastRow = sh.getLastRow();
+  const colA = lastRow > t.headerRow ? sh.getRange(t.headerRow + 1, 1, lastRow - t.headerRow, 1).getValues() : [];
+  t.rowByNo = {};
+  t.lastDataRow = 0;
+  colA.forEach(function (r, i) {
+    const no = toNo_(r[0]);
+    if (no === null) return;
+    const rowNumber = t.headerRow + 1 + i;
+    if (!t.rowByNo[no]) t.rowByNo[no] = rowNumber;
+    t.lastDataRow = rowNumber;
+  });
+  return t;
+}
+
+function readRow_(sh, table, rowNumber) {
+  return { rowNumber: rowNumber, values: sh.getRange(rowNumber, 1, 1, table.headers.length).getValues()[0] };
 }
 
 function cell_(table, row, key) {
@@ -1094,6 +1118,15 @@ function fixLedgerFormulas_(ss, pay) {
   const R = "'" + SHEET.payment + "'!";
   const whole = function (table, prefix, key) { const c = colLetter_(table.col[key] + 1); return prefix + '$' + c + ':$' + c; };
   const find = function (r, prefix) { return 'MATCH($A' + r + ',' + prefix + '$A:$A,0)'; };
+  // まず同じ並びの行（台帳の行＋ずれ）を見て、番号が合えばそのまま使う。合わないときだけ全体から番号で探す
+  // （人数が多いと、全員分を毎回探す数式はシートが重くなるため）
+  const lookup = function (table, prefix, key, r, fallback) {
+    const shift = (table.headerRow + 1) - (led.headerRow + 1);
+    const at = 'MAX(1,ROW()' + (shift >= 0 ? '+' + shift : String(shift)) + ')';
+    const colRange = whole(table, prefix, key);
+    return 'IF(INDEX(' + prefix + '$A:$A,' + at + ')=$A' + r + ',INDEX(' + colRange + ',' + at + '),'
+      + 'IFERROR(INDEX(' + colRange + ',' + find(r, prefix) + '),' + fallback + '))';
+  };
   const first = led.rows[0].rowNumber;
   const last = led.rows[led.rows.length - 1].rowNumber;
   const hasNo = {};
@@ -1105,21 +1138,21 @@ function fixLedgerFormulas_(ss, pay) {
     sh.getRange(first, led.col[key] + 1, out.length, 1).setFormulas(out);
   };
   if (pay.col.paidCount !== undefined) {
-    write('paidCount', function (r) { return '=IFERROR(INDEX(' + whole(pay, R, 'paidCount') + ',' + find(r, R) + '),0)'; });
+    write('paidCount', function (r) { return '=' + lookup(pay, R, 'paidCount', r, '0'); });
   }
   if (pay.col.lastPaid !== undefined) {
-    write('lastPaid', function (r) { return '=IFERROR(INDEX(' + whole(pay, R, 'lastPaid') + ',' + find(r, R) + '),"")'; });
+    write('lastPaid', function (r) { return '=' + lookup(pay, R, 'lastPaid', r, '""'); });
   }
   if (pay.col.targetCheck !== undefined && led.col.cancel !== undefined) {
     const cancel = colLetter_(led.col.cancel + 1);
     write('status', function (r) {
-      return '=IF($' + cancel + r + '=TRUE,"退会",IF(IFERROR(INDEX(' + whole(pay, R, 'targetCheck') + ',' + find(r, R) + '),FALSE)=TRUE,"課金中","要確認"))';
+      return '=IF($' + cancel + r + '=TRUE,"退会",IF(' + lookup(pay, R, 'targetCheck', r, 'FALSE') + '=TRUE,"課金中","要確認"))';
     });
   }
   const personal = readTable_(sheet_(ss, SHEET.personal));
   if (personal.col.bankName !== undefined) {
     const P = "'" + SHEET.personal + "'!";
-    write('bank', function (r) { return '=IF(IFERROR(INDEX(' + whole(personal, P, 'bankName') + ',' + find(r, P) + '),"")<>"","済","未登録")'; });
+    write('bank', function (r) { return '=IF(' + lookup(personal, P, 'bankName', r, '""') + '<>"","済","未登録")'; });
   }
 }
 

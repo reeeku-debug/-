@@ -461,8 +461,8 @@ test('受領管理をステータス形式に変換：チェック→ステー�
   assert.equal(p.formulasA1['14,13'], "=IFERROR(ISNUMBER(MATCH(INDEX(G14:J14,MATCH('00_ダッシュボード'!$B$4,G$11:J$11,0)),{\"振込\",\"サブスク\",\"入金あり\"},0)),FALSE)");
 
   // 台帳は ANNIN No. で探す数式に
-  assert.equal(ss.ledger.formulasA1['2,9'], "=IFERROR(INDEX('20_受領管理'!$K:$K,MATCH($A2,'20_受領管理'!$A:$A,0)),0)");
-  assert.equal(ss.ledger.formulasA1['4,13'], "=IF($L4=TRUE,\"退会\",IF(IFERROR(INDEX('20_受領管理'!$M:$M,MATCH($A4,'20_受領管理'!$A:$A,0)),FALSE)=TRUE,\"課金中\",\"要確認\"))");
+  assert.equal(ss.ledger.formulasA1['2,9'], "=IF(INDEX('20_受領管理'!$A:$A,MAX(1,ROW()+10))=$A2,INDEX('20_受領管理'!$K:$K,MAX(1,ROW()+10)),IFERROR(INDEX('20_受領管理'!$K:$K,MATCH($A2,'20_受領管理'!$A:$A,0)),0))");
+  assert.equal(ss.ledger.formulasA1['4,13'], "=IF($L4=TRUE,\"退会\",IF(IF(INDEX('20_受領管理'!$A:$A,MAX(1,ROW()+10))=$A4,INDEX('20_受領管理'!$M:$M,MAX(1,ROW()+10)),IFERROR(INDEX('20_受領管理'!$M:$M,MATCH($A4,'20_受領管理'!$A:$A,0)),FALSE))=TRUE,\"課金中\",\"要確認\"))");
   assert.match(ss.ledger.formulasA1['3,11'], /INDEX\('30_個人情報（銀行口座）'!\$G:\$G,MATCH\(\$A3,'30_個人情報（銀行口座）'!\$A:\$A,0\)\)/);
 
   // 50_月次推移
@@ -725,7 +725,7 @@ test('AN と NX：整え直し・ダッシュボードは会社ごとのシー�
   assert.equal(nxPay.cells[12][5], 'マネ費免除');
   assert.equal(nxPay.formulasA1['1,7'], '=SUM(COUNTIF(G16:G,{"振込","サブスク","サブスク新規","入金あり"}))');
   assert.equal(nxPay.formulasA1['16,10'], '=SUM(COUNTIF(G16:I16,{"振込","サブスク","サブスク新規","入金あり"}))');
-  assert.equal(sheets['NX_タレント台帳'].formulasA1['2,9'], "=IFERROR(INDEX('NX_受領管理'!$J:$J,MATCH($A2,'NX_受領管理'!$A:$A,0)),0)");
+  assert.equal(sheets['NX_タレント台帳'].formulasA1['2,9'], "=IF(INDEX('NX_受領管理'!$A:$A,MAX(1,ROW()+14))=$A2,INDEX('NX_受領管理'!$J:$J,MAX(1,ROW()+14)),IFERROR(INDEX('NX_受領管理'!$J:$J,MATCH($A2,'NX_受領管理'!$A:$A,0)),0))");
   assert.match(sheets['NX_月次推移'].formulasA1['2,2'], /'NX_受領管理'!G16:G/);
 
   ctx.buildPaymentDashboard('NX');
@@ -745,7 +745,7 @@ test('AN と NX：整え直し・ダッシュボードは会社ごとのシー�
   assert.ok(!sheets['AN_入金ダッシュボード'].cells.some((r) => r && r[0] === '■ 支払方法別（対象月の入金済み）'));
   ctx.useBrand_('AN');
   ctx.refreshPaymentSheet_(ss);
-  assert.equal(sheets['AN_タレント台帳 '].formulasA1['2,9'], "=IFERROR(INDEX('AN_受領管理'!$J:$J,MATCH($A2,'AN_受領管理'!$A:$A,0)),0)");
+  assert.equal(sheets['AN_タレント台帳 '].formulasA1['2,9'], "=IF(INDEX('AN_受領管理'!$A:$A,MAX(1,ROW()+10))=$A2,INDEX('AN_受領管理'!$J:$J,MAX(1,ROW()+10)),IFERROR(INDEX('AN_受領管理'!$J:$J,MATCH($A2,'AN_受領管理'!$A:$A,0)),0))");
   assert.match(sheets['AN_月次推移 '].formulasA1['2,2'], /'AN_受領管理'!G12:G/);
   assert.equal(sheets['AN_受領管理'].formulasA1['12,12'], "=IFERROR(ISNUMBER(MATCH(INDEX(G12:I12,MATCH('AN_入金ダッシュボード'!$B$4,G$11:I$11,0)),{\"振込\",\"サブスク\",\"入金あり\"},0)),FALSE)");
 });
