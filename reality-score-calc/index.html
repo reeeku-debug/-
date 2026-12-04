@@ -3,32 +3,34 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>REALITY スコア→売上 換算</title>
+<title>REALITY スコア計算表</title>
 <style>
   :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --sub:#6b7280; --line:#e5e7eb; --accent:#e8558a; --hit:#fde7ef; }
   * { box-sizing: border-box; }
   body { margin:0; font-family: -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; background:var(--bg); color:var(--ink); }
   main { max-width: 520px; margin: 0 auto; padding: 20px 16px 48px; }
   h1 { font-size: 18px; margin: 0 0 16px; }
+  h2 { font-size:14px; margin:0 0 8px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:14px; }
   label { font-size:13px; color:var(--sub); display:block; margin-bottom:6px; }
   #score { width:100%; font-size:28px; font-weight:700; padding:12px 14px; border:2px solid var(--line); border-radius:10px; text-align:right; }
   #score:focus { outline:none; border-color:var(--accent); }
   .rows { display:grid; gap:10px; }
-  .row { display:flex; justify-content:space-between; align-items:baseline; }
+  .row { display:flex; justify-content:space-between; align-items:baseline; gap:12px; }
   .row span:first-child { color:var(--sub); font-size:14px; }
   .row b { font-size:20px; font-variant-numeric: tabular-nums; }
-  .row.total { border-top:1px solid var(--line); padding-top:10px; }
-  .row.total b { font-size:26px; color:var(--accent); }
+  .row.total { border-top:1px solid var(--line); padding-top:12px; }
+  .row.total span:first-child { color:var(--ink); font-weight:700; font-size:15px; }
+  .row.total b { font-size:32px; color:var(--accent); }
+  .row.sub span:first-child, .row.sub b { font-size:13px; color:var(--sub); font-weight:600; }
   .note { font-size:12px; color:var(--sub); margin-top:6px; }
   table { width:100%; border-collapse:collapse; font-size:14px; font-variant-numeric: tabular-nums; }
   th, td { padding:7px 8px; border-bottom:1px solid var(--line); text-align:right; }
   th { font-size:12px; color:var(--sub); font-weight:600; }
   th:first-child, td:first-child { text-align:left; }
   tr.hit td { background:var(--hit); font-weight:700; }
-  h2 { font-size:14px; margin:0 0 8px; }
   details summary { cursor:pointer; font-size:14px; font-weight:600; }
-  textarea { width:100%; min-height:120px; font-family: ui-monospace, monospace; font-size:13px; padding:8px; border:1px solid var(--line); border-radius:8px; }
+  textarea { width:100%; min-height:130px; font-family: ui-monospace, monospace; font-size:13px; padding:8px; border:1px solid var(--line); border-radius:8px; }
   input.small { width:80px; padding:6px; font-size:14px; border:1px solid var(--line); border-radius:8px; text-align:right; }
   button { padding:8px 14px; border:0; border-radius:8px; background:var(--ink); color:#fff; font-size:14px; cursor:pointer; }
   button.ghost { background:transparent; color:var(--sub); border:1px solid var(--line); }
@@ -36,7 +38,7 @@
 </head>
 <body>
 <main>
-  <h1>REALITY スコア → 売上 換算</h1>
+  <h1>REALITY スコア計算表</h1>
 
   <div class="card">
     <label for="score">月間総スコア</label>
@@ -45,9 +47,10 @@
 
   <div class="card rows">
     <div class="row"><span>投げ銭額（スコア ÷ <span id="divLabel">10</span>）</span><b id="tips">¥0</b></div>
-    <div class="row"><span>事務所に入る売上（投げ銭額 × <span id="rateLabel">35</span>%）</span><b id="sales">¥0</b></div>
-    <div class="row"><span>スコアボーナス</span><b id="bonus">¥0</b></div>
-    <div class="row total"><span>純利益（売上 ＋ ボーナス）</span><b id="total">¥0</b></div>
+    <div class="row"><span>売上（投げ銭額 × <span id="rateLabel">35</span>%）</span><b id="sales">¥0</b></div>
+    <div class="row"><span>ボーナス</span><b id="bonus">＋¥0</b></div>
+    <div class="row total"><span>売上 ＋ ボーナス</span><b id="total">¥0</b></div>
+    <div class="row sub"><span>売上 ＋ 事務所利益のみ（＋<span id="profit">¥0</span>）</span><b id="totalProfit">¥0</b></div>
     <div class="note" id="nextHint"></div>
   </div>
 
@@ -57,18 +60,11 @@
   </div>
 
   <div class="card">
-    <h2>事務所売上 → タレントギャラ / 事務所利益</h2>
-    <table id="splitTable"></table>
-    <div class="note">売上（投げ銭額×率）が到達している一番上の行をハイライトします。</div>
-  </div>
-
-  <div class="card">
     <details>
       <summary>設定（率・表の編集）</summary>
       <p><label>スコア何点で1円の投げ銭か</label><input class="small" id="div" inputmode="decimal"></p>
       <p><label>投げ銭額のうち売上になる率（%）</label><input class="small" id="rate" inputmode="decimal"></p>
-      <p><label>スコアボーナス表（1行に「最低スコア,ボーナス」）</label><textarea id="bonusText"></textarea></p>
-      <p><label>事務所売上表（1行に「事務所売上,タレントギャラ,事務所利益」）</label><textarea id="splitText"></textarea></p>
+      <p><label>ボーナス表（1行に「最低スコア,ボーナス,事務所利益」）</label><textarea id="bonusText"></textarea></p>
       <button id="save">保存</button> <button class="ghost" id="reset">初期値に戻す</button>
       <div class="note">設定はこのブラウザにだけ保存されます。</div>
     </details>
@@ -81,13 +77,12 @@ const DEFAULTS = {
   rate: 35,
   // 金額表は非公開のため空にしています。ページ下の「設定」から入力してください。
   bonus: [],
-  split: [],
 };
-const KEY = 'reality-score-calc-v1';
+const KEY = 'reality-score-calc-v2';
 let cfg = load();
 
 function load() {
-  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.bonus && s.split) return s; } catch (e) {}
+  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.bonus) return s; } catch (e) {}
   return structuredClone(DEFAULTS);
 }
 const $ = id => document.getElementById(id);
@@ -96,49 +91,41 @@ const num = n => n.toLocaleString('ja-JP');
 const parseNum = s => Number(String(s).replace(/[^\d.]/g, '')) || 0;
 const desc = rows => [...rows].sort((a, b) => b[0] - a[0]);
 
-function hitIndex(rows, v) { return rows.findIndex(r => v >= r[0]); }
-
 function render() {
   const score = parseNum($('score').value);
   const div = cfg.div || 10;
   const tips = score / div;
   const sales = Math.floor(tips * cfg.rate / 100);
-  const bonusRows = desc(cfg.bonus), splitRows = desc(cfg.split);
-  const bi = hitIndex(bonusRows, score);
-  const bonus = bi >= 0 ? bonusRows[bi][1] : 0;
+  const rows = desc(cfg.bonus);
+  const i = rows.findIndex(r => score >= r[0]);
+  const bonus = i >= 0 ? rows[i][1] : 0;
+  const profit = i >= 0 ? rows[i][2] : 0;
 
-  $('rateLabel').textContent = cfg.rate;
   $('divLabel').textContent = div;
+  $('rateLabel').textContent = cfg.rate;
   $('tips').textContent = yen(tips);
   $('sales').textContent = yen(sales);
   $('bonus').textContent = '＋' + yen(bonus);
   $('total').textContent = yen(sales + bonus);
+  $('profit').textContent = yen(profit);
+  $('totalProfit').textContent = yen(sales + profit);
 
-  const next = bi === -1 ? bonusRows[bonusRows.length - 1] : bonusRows[bi - 1];
+  const next = i === -1 ? rows[rows.length - 1] : rows[i - 1];
   $('nextHint').textContent = next && score > 0
-    ? `次のボーナス（${yen(next[1])}）まであと ${num(next[0] - score)} スコア`
-    : '';
+    ? `次のボーナス（${yen(next[1])}）まであと ${num(next[0] - score)} スコア` : '';
 
-  $('bonusTable').innerHTML = '<tr><th>月間総スコア</th><th>ボーナス</th></tr>' +
-    bonusRows.map((r, i) => {
-      const upper = i > 0 ? '〜' + num(bonusRows[i - 1][0] - 1) : '〜';
-      return `<tr class="${i === bi ? 'hit' : ''}"><td>${num(r[0])}${upper}</td><td>${yen(r[1])}</td></tr>`;
+  $('bonusTable').innerHTML = '<tr><th>月間総スコア</th><th>ボーナス</th><th>事務所利益</th></tr>' +
+    rows.map((r, k) => {
+      const upper = k > 0 ? '〜' + num(rows[k - 1][0] - 1) : '〜';
+      return `<tr class="${k === i ? 'hit' : ''}"><td>${num(r[0])}${upper}</td><td>${yen(r[1])}</td><td>${yen(r[2])}</td></tr>`;
     }).join('');
-
-  const si = hitIndex(splitRows, sales);
-  $('splitTable').innerHTML = '<tr><th>事務所売上</th><th>タレントギャラ</th><th>事務所利益</th></tr>' +
-    splitRows.map((r, i) => `<tr class="${i === si ? 'hit' : ''}"><td>${yen(r[0])}</td><td>${yen(r[1])}</td><td>${yen(r[2])}</td></tr>`).join('');
 }
 
 function fillSettings() {
   $('div').value = cfg.div || 10;
   $('rate').value = cfg.rate;
   $('bonusText').value = desc(cfg.bonus).map(r => r.join(',')).join('\n');
-  $('splitText').value = desc(cfg.split).map(r => r.join(',')).join('\n');
 }
-const parseRows = (text, cols) => text.split('\n')
-  .map(l => l.split(/[,\t]/).map(parseNum))
-  .filter(r => r.length >= cols && r[0] > 0).map(r => r.slice(0, cols));
 
 $('score').addEventListener('input', e => {
   const n = parseNum(e.target.value);
@@ -146,7 +133,10 @@ $('score').addEventListener('input', e => {
   render();
 });
 $('save').onclick = () => {
-  cfg = { div: parseNum($('div').value) || 10, rate: parseNum($('rate').value), bonus: parseRows($('bonusText').value, 2), split: parseRows($('splitText').value, 3) };
+  const bonus = $('bonusText').value.split('\n')
+    .map(l => l.split(/[,\t]/).map(parseNum))
+    .filter(r => r[0] > 0).map(r => [r[0], r[1] || 0, r[2] || 0]);
+  cfg = { div: parseNum($('div').value) || 10, rate: parseNum($('rate').value), bonus };
   localStorage.setItem(KEY, JSON.stringify(cfg));
   fillSettings(); render();
 };
