@@ -44,7 +44,8 @@
   </div>
 
   <div class="card rows">
-    <div class="row"><span>売上（スコア × <span id="rateLabel">35</span>%）</span><b id="sales">¥0</b></div>
+    <div class="row"><span>投げ銭額（スコア ÷ <span id="divLabel">10</span>）</span><b id="tips">¥0</b></div>
+    <div class="row"><span>売上（投げ銭額 × <span id="rateLabel">35</span>%）</span><b id="sales">¥0</b></div>
     <div class="row"><span>スコアボーナス</span><b id="bonus">¥0</b></div>
     <div class="row total"><span>合計</span><b id="total">¥0</b></div>
     <div class="note" id="nextHint"></div>
@@ -58,13 +59,14 @@
   <div class="card">
     <h2>事務所売上 → タレントギャラ / 事務所利益</h2>
     <table id="splitTable"></table>
-    <div class="note">売上（スコア×率）が到達している一番上の行をハイライトします。</div>
+    <div class="note">売上（投げ銭額×率）が到達している一番上の行をハイライトします。</div>
   </div>
 
   <div class="card">
     <details>
       <summary>設定（率・表の編集）</summary>
-      <p><label>売上への換算率（%）</label><input class="small" id="rate" inputmode="decimal"></p>
+      <p><label>スコア何点で1円の投げ銭か</label><input class="small" id="div" inputmode="decimal"></p>
+      <p><label>投げ銭額のうち売上になる率（%）</label><input class="small" id="rate" inputmode="decimal"></p>
       <p><label>スコアボーナス表（1行に「最低スコア,ボーナス」）</label><textarea id="bonusText"></textarea></p>
       <p><label>事務所売上表（1行に「事務所売上,タレントギャラ,事務所利益」）</label><textarea id="splitText"></textarea></p>
       <button id="save">保存</button> <button class="ghost" id="reset">初期値に戻す</button>
@@ -75,6 +77,7 @@
 
 <script>
 const DEFAULTS = {
+  div: 10,
   rate: 35,
   // 金額表は非公開のため空にしています。ページ下の「設定」から入力してください。
   bonus: [],
@@ -97,12 +100,16 @@ function hitIndex(rows, v) { return rows.findIndex(r => v >= r[0]); }
 
 function render() {
   const score = parseNum($('score').value);
-  const sales = Math.floor(score * cfg.rate / 100);
+  const div = cfg.div || 10;
+  const tips = score / div;
+  const sales = Math.floor(tips * cfg.rate / 100);
   const bonusRows = desc(cfg.bonus), splitRows = desc(cfg.split);
   const bi = hitIndex(bonusRows, score);
   const bonus = bi >= 0 ? bonusRows[bi][1] : 0;
 
   $('rateLabel').textContent = cfg.rate;
+  $('divLabel').textContent = div;
+  $('tips').textContent = yen(tips);
   $('sales').textContent = yen(sales);
   $('bonus').textContent = yen(bonus);
   $('total').textContent = yen(sales + bonus);
@@ -124,6 +131,7 @@ function render() {
 }
 
 function fillSettings() {
+  $('div').value = cfg.div || 10;
   $('rate').value = cfg.rate;
   $('bonusText').value = desc(cfg.bonus).map(r => r.join(',')).join('\n');
   $('splitText').value = desc(cfg.split).map(r => r.join(',')).join('\n');
@@ -138,7 +146,7 @@ $('score').addEventListener('input', e => {
   render();
 });
 $('save').onclick = () => {
-  cfg = { rate: parseNum($('rate').value), bonus: parseRows($('bonusText').value, 2), split: parseRows($('splitText').value, 3) };
+  cfg = { div: parseNum($('div').value) || 10, rate: parseNum($('rate').value), bonus: parseRows($('bonusText').value, 2), split: parseRows($('splitText').value, 3) };
   localStorage.setItem(KEY, JSON.stringify(cfg));
   fillSettings(); render();
 };
