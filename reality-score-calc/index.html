@@ -46,8 +46,8 @@
   <div class="card rows">
     <div class="row"><span>投げ銭額（スコア ÷ <span id="divLabel">10</span>）</span><b id="tips">¥0</b></div>
     <div class="row"><span>事務所に入る売上（投げ銭額 × <span id="rateLabel">35</span>%）</span><b id="sales">¥0</b></div>
-    <div class="row"><span>タレントへのボーナス（差し引き）</span><b id="bonus">¥0</b></div>
-    <div class="row total"><span>純利益（売上 − ボーナス）</span><b id="total">¥0</b></div>
+    <div class="row"><span>スコアボーナス</span><b id="bonus">¥0</b></div>
+    <div class="row total"><span>純利益（売上 ＋ ボーナス）</span><b id="total">¥0</b></div>
     <div class="note" id="nextHint"></div>
   </div>
 
@@ -111,9 +111,8 @@ function render() {
   $('divLabel').textContent = div;
   $('tips').textContent = yen(tips);
   $('sales').textContent = yen(sales);
-  $('bonus').textContent = bonus ? '−' + yen(bonus) : yen(0);
-  const net = sales - bonus;
-  $('total').textContent = (net < 0 ? '−' : '') + yen(Math.abs(net));
+  $('bonus').textContent = '＋' + yen(bonus);
+  $('total').textContent = yen(sales + bonus);
 
   const next = bi === -1 ? bonusRows[bonusRows.length - 1] : bonusRows[bi - 1];
   $('nextHint').textContent = next && score > 0
